@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0d0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Révise">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<title>Révise</title>
+<style>
+:root{color-scheme:dark}
+html,body{margin:0;height:100%;background:#0d0f14;color:#f4f1ea;font:16px/1.5 system-ui,-apple-system,sans-serif}
+.box{min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;text-align:center}
+img{width:96px;height:96px;border-radius:22px;margin-bottom:18px}
+h1{font-size:28px;margin:0 0 6px}
+p{color:#9aa1ad;margin:0 0 22px}
+form{width:100%;max-width:340px;display:flex;flex-direction:column;gap:12px}
+input{font:inherit;font-size:18px;padding:14px 16px;border-radius:14px;border:1px solid #262b36;background:#171a22;color:#f4f1ea;text-align:center}
+button{font:inherit;font-size:17px;font-weight:700;padding:14px;border:0;border-radius:14px;background:#ff4f6d;color:#fff}
+button:disabled{opacity:.6}
+.err{color:#ff4f6d;min-height:1.5em;margin:0}
+label{display:flex;gap:8px;align-items:center;justify-content:center;color:#9aa1ad;font-size:14px}
+input[type=checkbox]{width:18px;height:18px}
+.hide{display:none}
+</style>
+</head>
+<body>
+<div class="box" id="gate">
+  <img src="icons/icon-192.png" alt="">
+  <h1>Révise</h1>
+  <p id="msg">Entre ton mot de passe pour ouvrir l'app.</p>
+  <form id="f" class="hide">
+    <input id="pw" type="password" autocomplete="current-password" placeholder="Mot de passe" required>
+    <label><input id="keep" type="checkbox" checked> Rester connecté sur cet appareil</label>
+    <button id="go">Ouvrir</button>
+    <p class="err" id="err"></p>
+  </form>
+</div>
+<script>
+(function () {
+  const SALT = "__SALT__", ITER = __ITER__, KEY = "revise.cle";
+  const $ = id => document.getElementById(id);
+  const hex = s => new Uint8Array(s.match(/../g).map(x => parseInt(x, 16)));
+  let key = null;
+
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").then(r => r.update()).catch(() => {});
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+
+  window.__reviseDec = async buf => {
+    const b = new Uint8Array(buf);
+    const plain = await crypto.subtle.decrypt({name: "AES-GCM", iv: b.slice(0, 12)}, key, b.slice(12));
+    return new TextDecoder().decode(plain);
+  };
+
+  async function derive(pw) {
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+    const bits = await crypto.subtle.deriveBits({name: "PBKDF2", salt: hex(SALT), iterations: ITER, hash: "SHA-256"}, base, 256);
+    return new Uint8Array(bits);
+  }
+  async function useRaw(raw) {
+    key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+  }
+  async function openApp() {
+    const r = await fetch("app.bin", {cache: "no-cache"});
+    if (!r.ok) throw new Error("réseau");
+    const html = await window.__reviseDec(await r.arrayBuffer());
+    document.open(); document.write(html); document.close();
+  }
+  function ask(text) {
+    $("msg").textContent = text || "Entre ton mot de passe pour ouvrir l'app.";
+    $("f").classList.remove("hide"); $("pw").focus();
+  }
+
+  $("f").onsubmit = async e => {
+    e.preventDefault();
+    $("go").disabled = true; $("err").textContent = ""; $("go").textContent = "Ouverture…";
+    try {
+      const keep = $("keep").checked;
+      const raw = await derive($("pw").value);
+      await useRaw(raw);
+      const r = await fetch("app.bin", {cache: "no-cache"});
+      if (!r.ok) throw new Error("réseau");
+      const html = await window.__reviseDec(await r.arrayBuffer());
+      try { if (keep) localStorage.setItem(KEY + "." + SALT, Array.from(raw, x => x.toString(16).padStart(2, "0")).join("")); } catch (e) {}
+      document.open(); document.write(html); document.close();
+    } catch (err) {
+      $("go").disabled = false; $("go").textContent = "Ouvrir";
+      $("err").textContent = (err && err.message === "réseau") ? "Pas de connexion : réessaie quand tu es en ligne." : "Mot de passe incorrect.";
+    }
+  };
+
+  (async () => {
+    let saved = null;
+    try { saved = localStorage.getItem(KEY + "." + SALT); } catch (e) {}
+    if (!saved) return ask();
+    $("msg").textContent = "Ouverture…";
+    try { await useRaw(hex(saved)); await openApp(); }
+    catch (e) {
+      if (e && e.message === "réseau") { $("msg").textContent = "Pas de connexion : rouvre l'app quand tu es en ligne."; return; }
+      try { localStorage.removeItem(KEY + "." + SALT); } catch (x) {} ask();
+    }
+  })();
+})();
+</script>
+</body>
+</html>
