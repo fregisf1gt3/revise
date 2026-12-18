@@ -36,26 +36,40 @@ def chiffre(data: bytes) -> bytes:
 
 h = open(src, encoding="utf-8").read()
 
-# 1. voix : découpées en morceaux chiffrés
+# 1. voix : découpées en morceaux chiffrés.
+# Les fichiers déjà en ligne dont toutes les voix sont inchangées sont gardés tels quels
+# (l'iPhone n'a pas à les retélécharger) ; les voix nouvelles ou modifiées vont dans de nouveaux fichiers.
 m = re.search(r'<script type="application/json" id="audioData">(.*?)</script>', h, re.S)
 assert m, "bloc audioData introuvable"
 data = json.loads(m.group(1))
 h = h[:m.start()] + h[m.end():]
-os.makedirs(os.path.join(out, "audio"), exist_ok=True)
-for f in os.listdir(os.path.join(out, "audio")):
-    os.remove(os.path.join(out, "audio", f))
+adir = os.path.join(out, "audio")
+os.makedirs(adir, exist_ok=True)
+gardes, reste, n_max = [], dict(data), -1
+for f in sorted(os.listdir(adir), key=lambda x: int(re.sub(r"\D", "", x) or 0)):
+    path = os.path.join(adir, f)
+    b = open(path, "rb").read()
+    try:
+        old = json.loads(aes.decrypt(b[:12], b[12:], None))
+        assert all(k in data and data[k] == v for k, v in old.items())
+    except Exception:
+        os.remove(path); continue
+    for k in old: reste.pop(k, None)
+    gardes.append((f, b)); n_max = max(n_max, int(re.sub(r"\D", "", f)))
 parts, cur, size = [], {}, 0
-for k, v in data.items():
+for k, v in reste.items():
     n = len(json.dumps({k: v}))
     if cur and size + n > 3_300_000:
         parts.append(cur); cur, size = {}, 0
     cur[k] = v; size += n
 if cur: parts.append(cur)
-names = []
 for i, p in enumerate(parts):
-    blob = chiffre(json.dumps(p, separators=(",", ":")).encode())
-    open(os.path.join(out, "audio", "v%d.bin" % i), "wb").write(blob)
-    names.append("audio/v%d.bin?v=%s" % (i, hashlib.sha256(blob).hexdigest()[:10]))
+    f = "v%d.bin" % (n_max + 1 + i)
+    b = chiffre(json.dumps(p, separators=(",", ":")).encode())
+    open(os.path.join(adir, f), "wb").write(b)
+    gardes.append((f, b))
+names = ["audio/%s?v=%s" % (f, hashlib.sha256(b).hexdigest()[:10]) for f, b in gardes]
+print("voix : %d fichiers gardés, %d nouveaux" % (len(gardes) - len(parts), len(parts)))
 
 old = 'function audMap() { if (!AUD) { try { AUD = JSON.parse(document.getElementById("audioData").textContent); } catch (e) { AUD = {}; } } return AUD; }'
 assert h.count(old) == 1, "fonction audMap introuvable"
@@ -68,6 +82,10 @@ assert h.count(old) == 1, "fonction playClip introuvable"
 h = h.replace(old, 'async function playClip(k, id) {\n  if (!AUD) { setVoiceTag("chargement…"); await audioReady; }\n  return new Promise(res => {')
 
 # 2. 3D : scripts intégrés (donc chiffrés avec le reste), lancés après three.js
+# (si la page ne charge plus viewer.js, on le remet juste après scenes.js pour garder la 3D)
+if '<script defer src="m3d/viewer.js"></script>' not in h:
+    h = h.replace('<script defer src="m3d/scenes.js"></script>',
+                  '<script defer src="m3d/scenes.js"></script>\n<script defer src="m3d/viewer.js"></script>', 1)
 for name in ("scenes.js", "viewer.js"):
     tag = '<script defer src="m3d/%s"></script>' % name
     assert h.count(tag) == 1, tag + " introuvable"
