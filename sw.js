@@ -1,7 +1,7 @@
 // Révise — service worker
 // Pages et cours : réseau d'abord (pour recevoir les mises à jour), copie locale si pas de connexion.
 // Bibliothèques externes (3D, police) : copie locale d'abord.
-const CACHE = "revise-v2";
+const CACHE = "revise-v3";
 const CORE = ["./", "index.html", "app.bin", "manifest.json", "icons/apple-touch-icon.png", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", e => {
